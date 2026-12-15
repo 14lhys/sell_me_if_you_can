@@ -1,4 +1,4 @@
-/* KUB Wallet bridge for the static game. EIP-1193 + EIP-6963; no private keys in the app. */
+/* KUB Wallet dApp bridge: injected EIP-1193 + WalletConnect v2 for KUB Wallet. */
 (() => {
   "use strict";
   const cfg = window.SELL_ME_KUB_CONFIG || {};
@@ -8,9 +8,11 @@
     "function getLeaderboard() view returns (address[] wallets,uint256[] saleCounts,uint256[] totalProfits)"
   ];
   let provider = null;
+  let browserProvider = null;
   let signer = null;
   let account = "";
   let busy = false;
+  let wcProvider = null;
 
   const $ = (id) => document.getElementById(id);
   const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "";
@@ -36,10 +38,11 @@
   document.head.append(styles);
 
   const bar = make("div", { id: "kubBar" });
-  const connectButton = make("button", { type: "button", id: "kubConnect" }, "Connect KUB Wallet");
+  const injectedButton = make("button", { type: "button", id: "kubConnectInjected" }, "Connect Browser Wallet");
+  const walletConnectButton = make("button", { type: "button", id: "kubConnectWC" }, "Connect KUB Wallet");
   const leaderboardButton = make("button", { type: "button", id: "kubLeaderboard" }, "KUB Leaderboard");
   const status = make("span", { id: "kubStatus", role: "status" }, "KUB Mainnet · Chain ID 96");
-  bar.append(connectButton, leaderboardButton, status);
+  bar.append(walletConnectButton, injectedButton, leaderboardButton, status);
   const header = document.querySelector(".playtop");
   if (header) header.insertAdjacentElement("afterend", bar);
 
@@ -52,25 +55,48 @@
     return typeof window.__sellMeGetLatestSale === "function" ? window.__sellMeGetLatestSale() : null;
   }
 
-  function findKUBWallet() {
+  function findInjectedProvider() {
     return new Promise((resolve, reject) => {
       const announced = [];
-      const listener = (event) => {
-        if (event.detail) announced.push(event.detail);
-      };
+      const listener = (event) => { if (event.detail?.provider) announced.push(event.detail); };
       window.addEventListener("eip6963:announceProvider", listener);
       window.dispatchEvent(new Event("eip6963:requestProvider"));
       window.setTimeout(() => {
         window.removeEventListener("eip6963:announceProvider", listener);
-        const kub = announced.find((item) => item.info && item.info.rdns === "com.kubwallet");
-        if (kub && kub.provider) return resolve(kub.provider);
+        const kubNamed = announced.find((x) => /kub|bitkub/i.test(x.info?.name || ""));
+        const chosen = kubNamed || announced[0];
+        if (chosen?.provider?.request) return resolve(chosen.provider);
         const injected = window.ethereum;
         const providers = injected && Array.isArray(injected.providers) ? injected.providers : [];
-        const compatible = providers.find((p) => p && (p.isBitkub || p.isKUBWallet)) || injected;
+        const compatible = providers.find((p) => p && (p.isBitkub || p.isKUBWallet)) || providers[0] || injected;
         if (compatible && typeof compatible.request === "function") return resolve(compatible);
-        reject(new Error("KUB Wallet not detected. Open this Vercel URL inside the KUB Wallet dApp browser, or enable its compatible browser wallet."));
-      }, 450);
+        reject(new Error("No browser wallet found. Use Connect KUB Wallet to open the WalletConnect QR/deep-link flow."));
+      }, 350);
     });
+  }
+
+  async function initWalletConnect() {
+    if (wcProvider) return wcProvider;
+    if (!cfg.walletConnectProjectId) {
+      throw new Error("WalletConnect Project ID is missing. Create a dApp project at cloud.walletconnect.com and paste its public Project ID into kub-config.js.");
+    }
+    status.textContent = "Loading WalletConnect…";
+    const { EthereumProvider } = await import("https://esm.sh/@walletconnect/ethereum-provider@2.26.2?bundle");
+    wcProvider = await EthereumProvider.init({
+      projectId: cfg.walletConnectProjectId,
+      optionalChains: [96],
+      rpcMap: { 96: cfg.rpcUrl || "https://rpc.bitkubchain.io" },
+      showQrModal: true,
+      optionalMethods: ["eth_sendTransaction", "personal_sign", "eth_accounts", "eth_requestAccounts", "wallet_switchEthereumChain", "wallet_addEthereumChain"],
+      optionalEvents: ["chainChanged", "accountsChanged", "disconnect", "connect"],
+      metadata: {
+        name: "SELL ME IF YOU CAN",
+        description: "AI Arcade selling game on KUB Chain",
+        url: window.location.origin,
+        icons: []
+      }
+    });
+    return wcProvider;
   }
 
   async function assertMainnet(p) {
@@ -90,7 +116,7 @@
               chainName: "KUB Mainnet",
               nativeCurrency: { name: "KUB", symbol: "KUB", decimals: 18 },
               rpcUrls: ["https://rpc.bitkubchain.io"],
-              blockExplorerUrls: ["https://kubscan.com"]
+              blockExplorerUrls: ["https://www.kubscan.com"]
             }]
           });
         } else throw error;
@@ -100,14 +126,72 @@
     if (Number.parseInt(chain, 16) !== 96) throw new Error("Please select KUB Mainnet (Chain ID 96).");
   }
 
+  async function activateProvider(nextProvider, label) {
+    provider = nextProvider;
+    await provider.request({ method: "eth_requestAccounts" });
+    await assertMainnet(provider);
+    browserProvider = new ethers.BrowserProvider(provider, "any");
+    signer = await browserProvider.getSigner();
+    account = await signer.getAddress();
+    provider.on?.("accountsChanged", async (accounts) => {
+      account = accounts && accounts[0] ? accounts[0] : "";
+      signer = account && browserProvider ? await browserProvider.getSigner() : null;
+      refresh();
+    });
+    provider.on?.("chainChanged", () => {
+      account = "";
+      signer = null;
+      status.textContent = "Network changed. Reconnect to KUB Mainnet.";
+      refresh();
+    });
+    let statsText = "";
+    if (cfg.contractAddress) {
+      const contract = new ethers.Contract(cfg.contractAddress, ABI, browserProvider);
+      const stats = await contract.getPlayerStats(account);
+      statsText = " · " + stats[0].toString() + " on-chain sales";
+    }
+    status.textContent = short(account) + " · " + label + statsText;
+    refresh();
+  }
+
   function refresh() {
-    connectButton.textContent = account ? short(account) : "Connect KUB Wallet";
+    walletConnectButton.textContent = account ? short(account) : "Connect KUB Wallet";
+    injectedButton.textContent = account ? "Wallet connected" : "Connect Browser Wallet";
     const sale = latestSale();
     saveButton.disabled = !account || !cfg.contractAddress || !sale || !sale.sold || busy;
-    if (!account) status.textContent = "KUB Mainnet · Chain ID 96";
     leaderboardButton.disabled = !cfg.contractAddress;
     if (!cfg.contractAddress) {
-      saleStatus.textContent = "Contract is not deployed yet. Wallet connect can be tested; on-chain recording activates after deployment.";
+      saleStatus.textContent = "Contract deployment pending. After deployment, set its address in kub-config.js to enable on-chain records.";
+    }
+    if (!account) status.textContent = "KUB Mainnet · Chain ID 96";
+  }
+
+  async function connectInjected() {
+    injectedButton.disabled = true;
+    status.textContent = "Connecting browser wallet…";
+    try {
+      if (!window.ethers) throw new Error("ethers.js did not load. Refresh and check internet access.");
+      const p = await findInjectedProvider();
+      await activateProvider(p, "Browser wallet");
+    } catch (error) {
+      status.textContent = error?.message || "Wallet connection failed.";
+    } finally {
+      injectedButton.disabled = false;
+    }
+  }
+
+  async function connectWalletConnect() {
+    walletConnectButton.disabled = true;
+    status.textContent = "Starting KUB Wallet connection…";
+    try {
+      if (!window.ethers) throw new Error("ethers.js did not load. Refresh and check internet access.");
+      const p = await initWalletConnect();
+      await p.connect();
+      await activateProvider(p, "WalletConnect");
+    } catch (error) {
+      status.textContent = error?.message || "WalletConnect failed.";
+    } finally {
+      walletConnectButton.disabled = false;
     }
   }
 
@@ -128,65 +212,24 @@
       if (dialog && title && history) {
         title.textContent = "KUB Leaderboard · Top 20";
         history.replaceChildren();
-        if (!rows.length) {
-          history.append(make("p", {}, "No on-chain sales yet."));
-        } else {
-          rows.forEach((row, i) => {
-            const line = make("p", {}, (i + 1) + ". " + short(row.wallet) +
-              " · " + row.count + " sales · " + row.profit.toLocaleString("en-US") + " CR profit");
-            history.append(line);
-          });
-        }
+        if (!rows.length) history.append(make("p", {}, "No on-chain sales yet."));
+        else rows.forEach((row, i) => {
+          history.append(make("p", {}, (i + 1) + ". " + short(row.wallet) +
+            " · " + row.count + " sales · " + row.profit.toLocaleString("en-US") + " CR profit"));
+        });
         dialog.showModal();
       }
     } catch (error) {
-      status.textContent = error && error.message ? error.message : "Unable to load KUB leaderboard.";
+      status.textContent = error?.message || "Unable to load KUB leaderboard.";
     } finally {
       leaderboardButton.disabled = !cfg.contractAddress;
       leaderboardButton.textContent = "KUB Leaderboard";
     }
   }
 
-  async function connect() {
-    connectButton.disabled = true;
-    status.textContent = "Connecting…";
-    try {
-      if (!window.ethers) throw new Error("The ethers library could not load. Check internet access and refresh.");
-      provider = await findKUBWallet();
-      await provider.request({ method: "eth_requestAccounts" });
-      await assertMainnet(provider);
-      const web3 = new ethers.BrowserProvider(provider, "any");
-      signer = await web3.getSigner();
-      account = await signer.getAddress();
-      provider.on?.("accountsChanged", async (accounts) => {
-        account = accounts && accounts[0] ? accounts[0] : "";
-        signer = account ? await web3.getSigner() : null;
-        refresh();
-      });
-      provider.on?.("chainChanged", () => {
-        account = "";
-        signer = null;
-        status.textContent = "Network changed. Reconnect to KUB Mainnet.";
-        refresh();
-      });
-      let statsText = "";
-      if (cfg.contractAddress) {
-        const contract = new ethers.Contract(cfg.contractAddress, ABI, web3);
-        const stats = await contract.getPlayerStats(account);
-        statsText = " · " + stats[0].toString() + " sales recorded";
-      }
-      status.textContent = short(account) + " connected" + statsText;
-      refresh();
-    } catch (error) {
-      status.textContent = error && error.message ? error.message : "Wallet connection failed.";
-    } finally {
-      connectButton.disabled = false;
-    }
-  }
-
   async function saveSale() {
     if (busy) return;
-    if (!account || !signer) return connect();
+    if (!account || !signer) return connectWalletConnect();
     if (!cfg.contractAddress) {
       saleStatus.textContent = "Contract deployment pending. Set contractAddress in kub-config.js after deploying SellMeGame.sol.";
       return;
@@ -208,7 +251,6 @@
     saveButton.textContent = "Approve in wallet…";
     try {
       await assertMainnet(provider);
-      const web3 = new ethers.BrowserProvider(provider, "any");
       const contract = new ethers.Contract(cfg.contractAddress, ABI, signer);
       const gasPrice = BigInt(await provider.request({ method: "eth_gasPrice" }));
       const tx = await contract.recordSale(
@@ -227,7 +269,7 @@
       saleStatus.replaceChildren(document.createTextNode("Confirmed on KUB · "));
       saleStatus.append(make("a", { href: cfg.explorerUrl + "/tx/" + tx.hash, target: "_blank", rel: "noopener" }, "View transaction on KUB Scan"));
     } catch (error) {
-      saleStatus.textContent = error && error.message ? error.message : "Unable to save sale.";
+      saleStatus.textContent = error?.message || "Unable to save sale.";
     } finally {
       busy = false;
       saveButton.textContent = "Save sale on KUB";
@@ -235,10 +277,10 @@
     }
   }
 
-  connectButton.addEventListener("click", connect);
+  injectedButton.addEventListener("click", connectInjected);
+  walletConnectButton.addEventListener("click", connectWalletConnect);
   leaderboardButton.addEventListener("click", showLeaderboard);
   saveButton.addEventListener("click", saveSale);
-  window.addEventListener("sellme:sale-closed", refresh);
-  window.setInterval(refresh, 750);
+  window.setInterval(refresh, 1000);
   refresh();
 })();
