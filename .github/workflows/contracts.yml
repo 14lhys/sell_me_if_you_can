@@ -1,0 +1,19 @@
+name: Contracts
+on:
+  push:
+    branches: ["main", "feat/kub-onchain-sales"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+jobs:
+  compile-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install
+      - run: npm run compile
+      - run: npm test
