@@ -22,6 +22,8 @@ contract SellMeGame {
     mapping(address => uint256) public playerTotalProfit;
     mapping(address => mapping(bytes32 => bool)) public recordedSale;
     mapping(address => Sale[]) private playerSales;
+    address[] private activePlayers;
+    mapping(address => bool) public hasPlayer;
 
     event SaleRecorded(
         address indexed player,
@@ -60,6 +62,10 @@ contract SellMeGame {
         if (recordedSale[msg.sender][saleId]) revert DuplicateSale();
 
         recordedSale[msg.sender][saleId] = true;
+        if (!hasPlayer[msg.sender]) {
+            hasPlayer[msg.sender] = true;
+            activePlayers.push(msg.sender);
+        }
         playerSaleCount[msg.sender] += 1;
         playerTotalProfit[msg.sender] += profit;
         totalSales += 1;
@@ -90,6 +96,23 @@ contract SellMeGame {
         returns (uint256 saleCount, uint256 totalProfit)
     {
         return (playerSaleCount[player], playerTotalProfit[player]);
+    }
+
+    function getLeaderboard()
+        external
+        view
+        returns (address[] memory wallets, uint256[] memory saleCounts, uint256[] memory totalProfits)
+    {
+        uint256 length = activePlayers.length;
+        wallets = new address[](length);
+        saleCounts = new uint256[](length);
+        totalProfits = new uint256[](length);
+        for (uint256 i = 0; i < length; i++) {
+            address player = activePlayers[i];
+            wallets[i] = player;
+            saleCounts[i] = playerSaleCount[player];
+            totalProfits[i] = playerTotalProfit[player];
+        }
     }
 
     function getPlayerSales(address player, uint256 offset, uint256 limit)
