@@ -4,7 +4,8 @@
   const cfg = window.SELL_ME_KUB_CONFIG || {};
   const ABI = [
     "function recordSale(bytes32 saleId,uint8 productId,uint8 customerId,uint128 salePrice,uint128 profit)",
-    "function getPlayerStats(address player) view returns (uint256 saleCount,uint256 totalProfit)"
+    "function getPlayerStats(address player) view returns (uint256 saleCount,uint256 totalProfit)",
+    "function getLeaderboard() view returns (address[] wallets,uint256[] saleCounts,uint256[] totalProfits)"
   ];
   let provider = null;
   let signer = null;
@@ -36,8 +37,9 @@
 
   const bar = make("div", { id: "kubBar" });
   const connectButton = make("button", { type: "button", id: "kubConnect" }, "Connect KUB Wallet");
+  const leaderboardButton = make("button", { type: "button", id: "kubLeaderboard" }, "KUB Leaderboard");
   const status = make("span", { id: "kubStatus", role: "status" }, "KUB Mainnet · Chain ID 96");
-  bar.append(connectButton, status);
+  bar.append(connectButton, leaderboardButton, status);
   const header = document.querySelector(".playtop");
   if (header) header.insertAdjacentElement("afterend", bar);
 
@@ -103,8 +105,45 @@
     const sale = latestSale();
     saveButton.disabled = !account || !cfg.contractAddress || !sale || !sale.sold || busy;
     if (!account) status.textContent = "KUB Mainnet · Chain ID 96";
+    leaderboardButton.disabled = !cfg.contractAddress;
     if (!cfg.contractAddress) {
       saleStatus.textContent = "Contract is not deployed yet. Wallet connect can be tested; on-chain recording activates after deployment.";
+    }
+  }
+
+  async function showLeaderboard() {
+    if (!cfg.contractAddress) return;
+    leaderboardButton.disabled = true;
+    leaderboardButton.textContent = "Loading…";
+    try {
+      const rpc = new ethers.JsonRpcProvider(cfg.rpcUrl || "https://rpc.bitkubchain.io", 96);
+      const contract = new ethers.Contract(cfg.contractAddress, ABI, rpc);
+      const [wallets, counts, profits] = await contract.getLeaderboard();
+      const rows = wallets.map((wallet, i) => ({
+        wallet, count: Number(counts[i]), profit: BigInt(profits[i])
+      })).sort((a, b) => a.profit === b.profit ? b.count - a.count : (a.profit > b.profit ? -1 : 1)).slice(0, 20);
+      const dialog = $("dialog");
+      const title = $("title");
+      const history = $("history");
+      if (dialog && title && history) {
+        title.textContent = "KUB Leaderboard · Top 20";
+        history.replaceChildren();
+        if (!rows.length) {
+          history.append(make("p", {}, "No on-chain sales yet."));
+        } else {
+          rows.forEach((row, i) => {
+            const line = make("p", {}, (i + 1) + ". " + short(row.wallet) +
+              " · " + row.count + " sales · " + row.profit.toLocaleString("en-US") + " CR profit");
+            history.append(line);
+          });
+        }
+        dialog.showModal();
+      }
+    } catch (error) {
+      status.textContent = error && error.message ? error.message : "Unable to load KUB leaderboard.";
+    } finally {
+      leaderboardButton.disabled = !cfg.contractAddress;
+      leaderboardButton.textContent = "KUB Leaderboard";
     }
   }
 
@@ -197,6 +236,7 @@
   }
 
   connectButton.addEventListener("click", connect);
+  leaderboardButton.addEventListener("click", showLeaderboard);
   saveButton.addEventListener("click", saveSale);
   window.addEventListener("sellme:sale-closed", refresh);
   window.setInterval(refresh, 750);
