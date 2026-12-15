@@ -1,61 +1,56 @@
 # KUB Chain sales-recording MVP
 
-This contract records completed, fictional in-game sales. It does **not** transfer funds, mint tokens, custody assets, or prove that a real-world sale occurred. A browser client can submit arbitrary game results; use this for demo/leaderboard evidence, not valuable rewards.
+This contract stores completed, fictional in-game sale records. It does **not** transfer funds, mint tokens, custody assets, or prove that a real-world sale happened. Browser-submitted records are self-reported and should not be used for financial rewards.
 
-## Network
+## Network and compiler
 
-- Chain ID: 96
-- RPC: https://rpc.bitkubchain.io
-- Solidity: 0.8.24
-- EVM target: istanbul
+- Mainnet chain ID: `96`
+- RPC: `https://rpc.bitkubchain.io`
+- Explorer: `https://www.kubscan.com`
+- Solidity: `0.8.24`
+- EVM target: `istanbul`
 - Transactions: legacy type 0
-- Gas price: fetch dynamically via `eth_gasPrice` (Hardhat `gasPrice: "auto"`)
+- Gas price: query dynamically with `eth_gasPrice`
 
-## Install
+## Install, compile and test
 
 ```bash
 npm install
-```
-
-## Compile and test
-
-```bash
-npx hardhat compile
-npx hardhat test
+npm run compile
+npm test
 ```
 
 ## Deploy
 
-Create a local `.env` (never commit it):
+Create a local `.env` only (never commit it):
 
 ```
 DEPLOYER_PRIVATE_KEY=0x...
 KUB_RPC_URL=https://rpc.bitkubchain.io
+KUB_GAME_CONTRACT=
 ```
 
-Fund the deployer address with enough KUB for deployment gas, then:
+Fund the deployment wallet with KUB and deploy:
 
 ```bash
-npx hardhat run scripts/deploy-kub.js --network kub
+npm run deploy:kub
 ```
 
-Set `KUB_GAME_CONTRACT` to the printed address and verify with:
+Set the printed address in `kub-config.js` and in `KUB_GAME_CONTRACT`, then run:
 
 ```bash
-npx hardhat run scripts/verify-kub.js --network kub
+npm run verify:kub
 ```
 
-The deploy script explicitly uses transaction type 0. Do not add private keys to Vercel or frontend source.
+## Frontend flow
 
-## Frontend integration contract
+1. Connect KUB Wallet through WalletConnect (or an injected EIP-1193 wallet).
+2. Verify chain ID 96 before sending.
+3. After a successful sale, let the player choose **Save sale on KUB**.
+4. Generate a unique random 32-byte sale ID.
+5. Call `recordSale(saleId, productId, customerId, salePrice, profit)`.
+6. Query `eth_gasPrice` and send legacy type 0.
+7. Wait for a successful transaction receipt, then show its KUB Scan URL.
+8. Read the player's statistics and leaderboard through the public RPC.
 
-The browser should:
-1. Connect the player's Bitkub NEXT / compatible EIP-1193 wallet.
-2. Verify `eth_chainId == 0x60`; request chain switch/add only through the wallet.
-3. On a completed game sale, let the player click "Save on KUB".
-4. Generate a cryptographically random 32-byte `saleId` using `crypto.getRandomValues`.
-5. Call `recordSale(saleId, productId, customerId, salePrice, profit)` from the connected account.
-6. Wait for receipt status 1 and show transaction hash and KUBScan link.
-7. Fetch stats/sales with read-only RPC. Never claim an on-chain save before confirmation.
-
-The game currently stores progress in localStorage. Keep that save independent from on-chain transaction state so wallet failures do not break gameplay.
+The in-game debt/progress remains in local storage. A failed wallet transaction must not undo or block gameplay.
