@@ -46,6 +46,20 @@ describe("SellMeGame", function () {
       .to.be.revertedWithCustomError(game, "InvalidSale");
     await expect(game.connect(alice).recordSale(id, 0, 0, 500000n, 0n))
       .to.be.revertedWithCustomError(game, "InvalidSale");
+    await expect(game.connect(alice).recordSale(id, 0, 0, 500000n, 500001n))
+      .to.be.revertedWithCustomError(game, "InvalidSale");
+  });
+
+  it("exposes every active player in the leaderboard", async function () {
+    const { game, alice, bob } = await deploy();
+    const first = ethers.hexlify(ethers.randomBytes(32));
+    const second = ethers.hexlify(ethers.randomBytes(32));
+    await game.connect(alice).recordSale(first, 0, 0, 600000n, 350000n);
+    await game.connect(bob).recordSale(second, 1, 1, 900000n, 650000n);
+    const [wallets, counts, profits] = await game.getLeaderboard();
+    expect(wallets).to.deep.equal([alice.address, bob.address]);
+    expect(counts).to.deep.equal([1n, 1n]);
+    expect(profits).to.deep.equal([350000n, 650000n]);
   });
 
   it("returns paginated sale history", async function () {
