@@ -908,6 +908,12 @@ function finish(s,sold){
  if(s.closed||!s.debt||(sold&&!(s.offer>COST&&s.offer<=1600000)))throw Error('invalid settlement');
  const credit=sold?Math.min(s.debt,s.offer-COST):0;
  s.debt-=credit;s.closed=true;if(sold)s.sales++;
+ if(sold){
+  const bytes=crypto.getRandomValues(new Uint8Array(32));
+  const saleId='0x'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+  s.lastSale={saleId,sold:true,productId:Number.isInteger(Number(s.productId))?Number(s.productId):0,
+   customerId:customerIndex(s),salePrice:Number(s.offer),profit:Number(s.offer)-COST,txHash:''};
+ }else s.lastSale=null;
  s.history.unshift({item:s.item,price:sold?s.offer:0,credit,debt:s.debt,round:s.round});
 }
 function next(s){
@@ -1163,6 +1169,8 @@ try{const v=JSON.parse(localStorage.getItem(key));if(v){s=v.s;en=v.en
  }}}catch{storage=false}
 const t=(a,b)=>en?b:a;
 function save(){try{localStorage.setItem(key,JSON.stringify({s,en}))}catch{storage=false}}
+window.__sellMeGetLatestSale=()=>s.closed&&s.lastSale?s.lastSale:null;
+window.__sellMeMarkOnchain=(txHash)=>{if(s.lastSale){s.lastSale.txHash=txHash;save()}};
 function bubble(title,txt,mine=false){
  const el=document.createElement('div'),role=mine?'seller':'buyer';el.dataset.role=role;el.className='bubble'+(mine?' mine':'');el.setAttribute('aria-label',title);el.append(document.createTextNode(txt));$('thread').append(el)
 }
@@ -1433,4 +1441,8 @@ $('meet').onclick=()=>{
 draw(false);
 render();
 
-</script></html>
+</script>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.5/dist/ethers.umd.min.js"></script>
+<script src="/kub-config.js"></script>
+<script src="/kub-integration.js"></script>
+</html>
